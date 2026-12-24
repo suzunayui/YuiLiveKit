@@ -136,6 +136,11 @@ fn parse_parts(runs: &Value) -> Vec<Part> {
         if let Some(text) = run.get("text") {
             parts.push(Part::Text { text: text.as_str().unwrap_or("").to_string() });
         } else if let Some(emoji) = run.get("emoji") {
+            // A standard emoji's id is the character itself; a channel's own emoji has an ASCII id.
+            if let Some(character) = emoji["emojiId"].as_str().filter(|id| !id.is_ascii()) {
+                parts.push(Part::Text { text: character.to_string() });
+                continue;
+            }
             let alt = emoji["shortcuts"][0]
                 .as_str()
                 .or_else(|| emoji["emojiId"].as_str())
@@ -694,6 +699,17 @@ mod tests {
             "timestampUsec": "1700000000123456", "message": {"runs": runs},
             "authorBadges": [{"liveChatAuthorBadgeRenderer": {"tooltip": "モデレーター", "icon": {"iconType": "MODERATOR"}}}]
         }}}})
+    }
+
+    #[test]
+    fn standard_emoji_become_their_characters() {
+        let parts = parse_parts(&json!([
+            {"text": "やった"},
+            {"emoji": {"emojiId": "✨", "shortcuts": [":sparkles:"], "image": {"thumbnails": [{"url": "https://fonts.gstatic.com/s/e/notoemoji/15.1/2728/72.png"}]}}},
+            {"emoji": {"emojiId": "❤️", "shortcuts": [":red_heart:"], "image": {"thumbnails": [{"url": "https://yt3.ggpht.com/heart"}]}}}
+        ]));
+        assert_eq!(plain_text(&parts), "やった✨❤️");
+        assert!(parts.iter().all(|p| matches!(p, Part::Text { .. })));
     }
 
     #[test]
