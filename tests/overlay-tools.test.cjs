@@ -239,6 +239,65 @@ test('flying comments keep to lanes, and the comment list never shows a cut-off 
   }
 });
 
+test('flying comments do not overlap on a busy page, nor with emoji and stickers among them', async () => {
+  const demo = startDemo();
+  await demo.ready;
+  const browser = await chromium.launch({ channel: 'msedge' });
+  try {
+    await demo.send({ op: 'save_appearance', appearance: appearance({ niconico: { duration: 4 } }) });
+    await demo.send({ op: 'start', stream: 'v1' });
+    const errors = [];
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    // Each mix of comments, with the page standing still for `stall` milliseconds now and then.
+    const overlaps = async (stall, images) => {
+      const page = await openPart(browser, 'niconico', errors, { width: 1920, height: 880 });
+      // The images arrive after the comments have been measured.
+      await page.route('https://yt3.ggpht.com/**', async route => {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        await route.fulfill({ contentType: 'image/png', body: png });
+      });
+      await page.waitForFunction(() => look);
+      const result = await page.evaluate(async ({ stall, images }) => {
+        const block = ms => { const from = performance.now(); while (performance.now() - from < ms); };
+        for (let i = 0; i < 24; i++) {
+          const parts = [{ type: 'text', text: `${i % 3 ? 'まとめて' : 'www'}${i}` }];
+          if (images && i % 2) parts.push({ type: i % 8 === 7 ? 'sticker' : 'emoji', url: 'https://yt3.ggpht.com/e', alt: ':e:' });
+          addBullet({ key: `k${i}`, parts });
+        }
+        block(stall);
+        const found = new Set();
+        const flown = new Set();
+        const from = performance.now();
+        for (let frame = 1; performance.now() - from < 3500; frame++) {
+          await new Promise(requestAnimationFrame);
+          if (frame % 40 === 0) block(stall);
+          const boxes = [...document.querySelectorAll('#niconico .bullet')].map(b => ({ text: b.textContent, ...b.getBoundingClientRect().toJSON() }));
+          boxes.forEach((a, i) => {
+            flown.add(a.text);
+            for (const b of boxes.slice(i + 1)) {
+              if (a.left < b.right && b.left < a.right && a.top < b.bottom - 1 && b.top < a.bottom - 1) found.add(`${a.text} × ${b.text}`);
+            }
+          });
+        }
+        return { found: [...found], flown: flown.size };
+      }, { stall, images });
+      await page.close();
+      return result;
+    };
+    // Longer than the gap between two comments lasts, at this speed.
+    const busy = await overlaps(200, false);
+    assert.deepEqual(busy.found, [], 'on a busy page');
+    assert.ok(busy.flown > 10, `more than one comment to a lane (${busy.flown})`);
+    const mixed = await overlaps(0, true);
+    assert.deepEqual(mixed.found, [], 'with emoji and stickers');
+    assert.ok(mixed.flown > 10, `more than one comment to a lane (${mixed.flown})`);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await demo.stop();
+  }
+});
+
 test('subtitles and comment translations on the overlay', async () => {
   const demo = startDemo();
   await demo.ready;

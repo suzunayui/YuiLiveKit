@@ -33,7 +33,12 @@
     /* The outline: a stroke twice as wide as it should reach, painted under the fill, so only the
        outer half shows. The padding keeps it inside the box that the lanes are measured by. */
     padding: var(--nico-outline); -webkit-text-stroke: calc(var(--nico-outline) * 2) var(--nico-outline-color);
-    paint-order: stroke fill; }
+    paint-order: stroke fill;
+    /* Tall enough for an emoji, so a comment with one is no taller than the rest. */
+    line-height: 1.45; }
+  .bullet img.emoji { vertical-align: top; }
+  /* Takes up its space before it has loaded: the comment is measured before that. */
+  .bullet img { aspect-ratio: auto 1; }
 
   #participants { color: #fff; font-size: var(--participants-size); font-weight: 700; text-shadow: 0 0 4px #000; }
   #participants h2 { margin: 0 0 8px; font-size: 1em; }
@@ -229,28 +234,30 @@ function emojiOnly(message) {
   return emoji > 0 && emoji <= 5 && parts.every(p => p.type === 'emoji' || (p.type === 'text' && !p.text.trim()));
 }
 
-// Each lane remembers the comment that last entered it: when its tail is fully on screen, and
-// when it leaves. Times are in milliseconds, from performance.now().
+// Each lane remembers the comment that last entered it. How far that comment has come is read
+// from its animation, not from the clock: the animation starts later than it was asked to when
+// the page is busy, and the next comment would run into it.
 let lanes = [];
 
-/** Picks a lane for a comment `width` wide, or returns -1 when none is free. A lane is free once
- *  the comment before has fully entered and the new one, which may be faster, cannot catch it
- *  before it leaves. Free lanes are picked at random, to keep the scattered look. With `force`,
- *  a full screen gives the lane that frees up first, and the comments overlap for a moment. */
-function pickLane(width, laneHeight, area, force) {
-  const count = Math.max(1, Math.floor(area.height / laneHeight));
-  if (lanes.length !== count) lanes = Array.from({ length: count }, (_, i) => lanes[i] || { entered: 0, gone: 0 });
-  const now = performance.now();
-  const duration = area.duration * 1000;
-  const reachesLeftEdge = now + (duration * area.width) / (area.width + width);
-  const free = lanes.map((lane, i) => i).filter(i => lanes[i].entered <= now && lanes[i].gone <= reachesLeftEdge);
-  if (!free.length && !force) return -1;
-  const index = free.length
-    ? free[Math.floor(Math.random() * free.length)]
-    : lanes.reduce((best, lane, i) => (lane.entered < lanes[best].entered ? i : best), 0);
-  // A little after the tail is in, so two comments never touch end to end.
-  lanes[index] = { entered: now + (duration * (width + 40)) / (area.width + width), gone: now + duration };
-  return index;
+/** Picks the lane for a comment `width` wide, or returns -1 when none is free. A lane is free
+ *  once the comment before has fully entered and the new one, which may be faster, cannot catch
+ *  it before it leaves. A comment taller than a lane (a sticker) takes `rows` lanes in a row.
+ *  Free lanes are picked at random, to keep the scattered look. With `force`, a full screen
+ *  gives the lane that frees up first, and the comments overlap for a moment. */
+function pickLane(width, rows, count, area, force) {
+  lanes.length = count;
+  // In milliseconds, how long the lanes a comment would take from `first` on are still in use.
+  const busy = first => Math.max(...Array.from({ length: rows }, (_, i) => {
+    const lane = lanes[first + i];
+    if (!lane) return 0;
+    const time = lane.animation.currentTime;
+    const reachesLeftEdge = (area.duration * 1000 * area.width) / (area.width + width);
+    return Math.max(0, lane.entered - time, lane.duration - time - reachesLeftEdge);
+  }));
+  const firsts = Array.from({ length: count - rows + 1 }, (_, i) => i);
+  const free = firsts.filter(first => busy(first) === 0);
+  if (free.length) return free[Math.floor(Math.random() * free.length)];
+  return force ? firsts.reduce((best, first) => (busy(first) < busy(best) ? first : best)) : -1;
 }
 
 // Comments that found every lane taken wait here, oldest first, for a lane to free up. That is
@@ -289,8 +296,11 @@ function start({ node, key, onDone }, force) {
   // It has to be on the page to be measured.
   $('niconico').append(node);
   const width = node.offsetWidth;
-  const laneHeight = node.offsetHeight;
-  const lane = pickLane(width, laneHeight, area, force);
+  // The same for every comment, whatever is in it, so that the lanes stay where they are.
+  const laneHeight = parseFloat(getComputedStyle(node).lineHeight) + 2 * look.niconico.outline_width;
+  const count = Math.max(1, Math.floor(area.height / laneHeight));
+  const rows = Math.min(count, Math.max(1, Math.ceil((node.offsetHeight - 1) / laneHeight)));
+  const lane = pickLane(width, rows, count, area, force);
   if (lane < 0) {
     node.remove();
     return false;
@@ -301,6 +311,10 @@ function start({ node, key, onDone }, force) {
     [{ transform: `translateX(${area.width}px)` }, { transform: `translateX(${-width}px)` }],
     { duration: area.duration * 1000, easing: 'linear' },
   );
+  const duration = area.duration * 1000;
+  // A little after the tail is in, so two comments never touch end to end.
+  const entered = (duration * (width + 40)) / (area.width + width);
+  for (let i = 0; i < rows; i++) lanes[lane + i] = { animation, entered, duration };
   animation.onfinish = () => {
     // Deleted bullets are gone already and must not trigger follow-ups.
     if (!node.isConnected) return;
