@@ -120,6 +120,50 @@ test('each part is its own page: niconico, participants and greetings', async ()
   }
 });
 
+test('images that do not load are tried again, and emoji greetings are counted', async () => {
+  const demo = startDemo();
+  await demo.ready;
+  const browser = await chromium.launch({ channel: 'msedge' });
+  try {
+    await demo.send({ op: 'save_appearance', appearance: appearance({}) });
+    await demo.send({ op: 'start', stream: 'v1' });
+    const errors = [];
+    const comments = await openPart(browser, 'comments', errors);
+    const ohayo = await openPart(browser, 'ohayo', errors);
+    await comments.evaluate(() => IMAGE_RETRY_MS.splice(0, IMAGE_RETRY_MS.length, 100, 100));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const requests = {};
+    await comments.route('https://yt3.ggpht.com/**', route => {
+      const name = new URL(route.request().url()).pathname;
+      requests[name] = (requests[name] || 0) + 1;
+      if (name === '/late' && requests[name] > 1) return route.fulfill({ contentType: 'image/png', body: png });
+      return route.abort();
+    });
+
+    // Fails once, then loads: the picture shows, with its name back in place.
+    await demo.send({ op: 'message', id: 'late', author: 'A', author_id: 'UC1', text: '', emoji: { url: 'https://yt3.ggpht.com/late', alt: ':_ohayoujo:' } });
+    await comments.waitForFunction(() => document.querySelector('[data-key="youtube:late"] img.emoji')?.naturalWidth === 1);
+    assert.deepEqual(await comments.$eval('[data-key="youtube:late"] img.emoji', i => [i.alt, getComputedStyle(i).visibility]), [':_ohayoujo:', 'visible']);
+    assert.equal(requests['/late'], 2);
+
+    // Never loads: the emoji ends up as its name, and the avatar as an empty space.
+    await demo.send({ op: 'message', id: 'gone', author: 'B', author_id: 'UC2', text: 'hi', icon: 'https://yt3.ggpht.com/icon', emoji: { url: 'https://yt3.ggpht.com/gone', alt: ':_gue:' } });
+    await comments.waitForFunction(() => {
+      const row = document.querySelector('[data-key="youtube:gone"]');
+      return row && !row.querySelector('img.emoji') && row.textContent.includes('hi:_gue:');
+    });
+    assert.equal(requests['/gone'], 3, 'the first try and two more');
+    assert.equal(await comments.$eval('[data-key="youtube:gone"] .avatar', i => getComputedStyle(i).visibility), 'hidden');
+
+    // The emoji's name greets, even though the comment has no text.
+    await ohayo.waitForFunction(() => document.getElementById('ohayo-count').textContent === '1');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await demo.stop();
+  }
+});
+
 test('flying comments keep to lanes, and the comment list never shows a cut-off comment', async () => {
   const demo = startDemo();
   await demo.ready;

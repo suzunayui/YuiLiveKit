@@ -387,7 +387,7 @@ impl Core {
     /// Stores a batch, then announces new messages, removals and what they changed.
     pub fn ingest(&self, stream_id: i64, batch: Batch) {
         let settings = self.tool_settings();
-        let greeted = |text: &str| settings.ohayo_keywords.iter().any(|k| text.contains(k.as_str()));
+        let greeted = |message: &ChatMessage| settings.ohayo_keywords.iter().any(|k| message.mentions(k));
         let (shown, deleted, joined) = {
             let db = self.db();
             let shown: Vec<Shown> = batch.messages.iter().filter_map(|m| db.insert(stream_id, m).ok().flatten()).collect();
@@ -411,7 +411,7 @@ impl Core {
                 batch.removals.iter().flat_map(|r| db.apply_removal(stream_id, r, now).unwrap_or_default()).collect();
             (shown, deleted, joined)
         };
-        let may_change_ohayo = !deleted.is_empty() || shown.iter().any(|s| greeted(&s.message.text));
+        let may_change_ohayo = !deleted.is_empty() || shown.iter().any(|s| greeted(&s.message));
         let started_ms = self.session.lock().unwrap().started_ms;
         let translation = self.media().map(|m| m.translation.clone());
         for message in &shown {

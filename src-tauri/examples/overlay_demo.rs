@@ -1,6 +1,7 @@
 //! Runs the overlay server with an in-memory database and takes chat from stdin, one JSON per line:
 //!   {"op":"start","stream":"v1"}           begin a new collection on a YouTube stream
-//!   {"op":"message","id":"a","author":"A","author_id":"UC1","text":"hi","icon":"...","amount_text":"¥1,000"}
+//!   {"op":"message","id":"a","author":"A","author_id":"UC1","text":"hi","icon":"...","amount_text":"¥1,000",
+//!    "emoji":{"url":"...","alt":":name:"}}   the emoji, if given, comes after the text
 //!   {"op":"remove","id":"a"}   {"op":"remove_author","author_id":"UC1"}
 //! Used by tests/overlay.test.cjs; nothing here reaches YouTube or Twitch.
 
@@ -47,6 +48,10 @@ async fn main() {
                 let body = text(&command, "text").unwrap_or_default();
                 let amount_text = text(&command, "amount_text");
                 let amount_micros = amount_text.as_deref().and_then(yui_live_kit::youtube::parse_yen);
+                let mut parts = vec![Part::Text { text: body.clone() }];
+                if let Some(url) = text(&command["emoji"], "url") {
+                    parts.push(Part::Emoji { url, alt: text(&command["emoji"], "alt").unwrap_or_default() });
+                }
                 let message = ChatMessage {
                     platform: Platform::Youtube,
                     id: text(&command, "id").unwrap_or_default(),
@@ -54,7 +59,7 @@ async fn main() {
                     author: text(&command, "author").unwrap_or_default(),
                     icon: text(&command, "icon").and_then(|u| yui_live_kit::model::allowed_image(&u)),
                     kind: text(&command, "kind").unwrap_or_else(|| kind::TEXT.into()),
-                    parts: vec![Part::Text { text: body.clone() }],
+                    parts,
                     text: body,
                     currency: amount_micros.map(|_| "JPY".into()),
                     amount_micros,

@@ -79,10 +79,27 @@ function element(tag, className, text) {
   return node;
 }
 
+// How long to wait before each new try at an image that did not load.
+const IMAGE_RETRY_MS = [1000, 3000, 10000, 30000];
+
+/** An image that tries again when it does not load, and takes no broken-image mark on screen
+ *  meanwhile. In the end an emoji or sticker becomes its name, and an avatar stays blank. */
 function image(className, url, alt) {
   const node = element('img', className);
-  node.src = url;
+  let tries = 0;
+  node.addEventListener('load', () => { node.alt = alt || ''; node.style.visibility = ''; });
+  node.addEventListener('error', () => {
+    node.alt = '';
+    node.style.visibility = 'hidden';
+    if (tries < IMAGE_RETRY_MS.length) {
+      setTimeout(() => { node.src = url; }, IMAGE_RETRY_MS[tries++]);
+    } else if (className !== 'avatar') {
+      node.replaceWith(document.createTextNode(alt || ''));
+      trimComments();
+    }
+  });
   node.alt = alt || '';
+  node.src = url;
   return node;
 }
 

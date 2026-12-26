@@ -89,6 +89,11 @@ impl ChatMessage {
     pub fn key(&self) -> String {
         message_key(self.platform, &self.id)
     }
+
+    /// Whether the text or the name of an emoji, such as `:_ohayoujo:`, contains `keyword`.
+    pub fn mentions(&self, keyword: &str) -> bool {
+        self.text.contains(keyword) || self.parts.iter().any(|p| matches!(p, Part::Emoji { alt, .. } if alt.contains(keyword)))
+    }
 }
 
 pub fn message_key(platform: Platform, id: &str) -> String {

@@ -203,6 +203,7 @@ impl Db {
     }
 
     /// People who greeted since the last reset, one per person and stream, plus manual changes.
+    /// An emoji whose name has a keyword greets too (the same rule as `ChatMessage::mentions`).
     pub fn ohayo(&self, stream_ids: &[i64], keywords: &[String]) -> Result<Ohayo> {
         let keywords: Vec<&String> = keywords.iter().filter(|k| !k.trim().is_empty()).collect();
         let mut total = Ohayo::default();
@@ -212,10 +213,18 @@ impl Db {
             if keywords.is_empty() {
                 continue;
             }
-            let matches = vec!["instr(text, ?) > 0"; keywords.len()].join(" OR ");
+            let matches = (3..keywords.len() + 3)
+                .map(|n| {
+                    format!(
+                        "instr(text, ?{n}) > 0 OR EXISTS (SELECT 1 FROM json_each(parts_json) p
+                         WHERE p.value ->> 'type' = 'emoji' AND instr(p.value ->> 'alt', ?{n}) > 0)"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
             let sql = format!(
                 "SELECT COUNT(DISTINCT COALESCE(viewer_id, -id)) FROM messages
-                 WHERE stream_id = ? AND created_ms > ? AND deleted_ms IS NULL AND kind = 'text' AND ({matches})"
+                 WHERE stream_id = ?1 AND created_ms > ?2 AND deleted_ms IS NULL AND kind = 'text' AND ({matches})"
             );
             let mut values: Vec<rusqlite::types::Value> = vec![stream_id.into(), reset_ms.into()];
             values.extend(keywords.iter().map(|k| rusqlite::types::Value::Text(k.to_string())));
@@ -384,6 +393,20 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let stream = db.ensure_stream(Platform::Youtube, "v", 1).unwrap();
         (db, stream)
+    }
+
+    #[test]
+    fn an_emoji_named_after_a_greeting_counts() {
+        let (db, stream) = setup();
+        let keywords: Vec<String> = DEFAULT_OHAYO_KEYWORDS.iter().map(|k| k.to_string()).collect();
+        for (id, viewer, code) in [("1", "UC1", ":_ohayoujo:"), ("2", "UC1", ":_ohayoujo:"), ("3", "UC2", ":_otuyoujo:")] {
+            let mut m = message(id, viewer, "", 10);
+            m.parts = vec![Part::Emoji { url: "https://yt3.ggpht.com/ohayo".into(), alt: code.into() }];
+            assert_eq!(m.mentions("ohayo"), viewer == "UC1", "only the name matters, not the address");
+            db.insert(stream, &m).unwrap();
+        }
+        db.insert(stream, &message("4", "UC1", "おはよう", 11)).unwrap();
+        assert_eq!(db.ohayo(&[stream], &keywords).unwrap().detected, 1);
     }
 
     fn request(db: &Db, stream: i64, id: &str, viewer: &str) -> bool {
